@@ -1,186 +1,251 @@
 #!/usr/bin/env python3
-"""Draw the 27 November 2026 world-news poster (1024x1024 PNG).
+"""Regenerate the 27 November 2026 world-news poster as entry.png.
 
-Run:  python3 render.py            -> writes entry.png beside this file
-Needs only Pillow and the DejaVu fonts that ship with most Linux systems.
-The graded entrypoint is main.ts, which copies the finished entry.png
-into $MAKEFUN_OUTPUT_DIR/entry.png. This script stays in the repo so
-the picture can be regenerated from source at any time.
+The picture is a 1024x1024 newspaper-style front page: a black date bar,
+a masthead, one big hero story about the EU summit, two mid-size stories,
+three small stories, an "Also" strip and a source footer. Every story on
+it was reported on Friday 27 November 2026.
+
+All layout lives in the tables further down (STORIES plus the painters for
+the header, hero, Also strip and footer). The helpers above them turn
+those tables into pixels. To move or reword a story, edit a table entry;
+no drawing code needs to change.
+
+Usage:  python3 render.py        # writes entry.png next to this file
+Needs:  Pillow, plus the DejaVu fonts bundled with most Linux systems.
 """
-import textwrap
 from PIL import Image, ImageDraw, ImageFont
 
-W = H = 1024
-PAPER = (247, 242, 231)
-INK = (17, 17, 17)
-RED = (185, 28, 28)
-DARKRED = (127, 29, 29)
-BLUE = (29, 78, 216)
-NAVY = (30, 58, 138)
-TEAL = (13, 116, 128)
-AMBER = (180, 83, 9)
-GREEN = (21, 101, 52)
-GREY = (87, 83, 78)
-LIGHT = (255, 255, 255)
-PANEL = (255, 255, 255)
+CANVAS = 1024
+BOLD_PATH = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
+PLAIN_PATH = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
 
-FB = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
-FR = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
+PALETTE = {
+    "paper": (247, 242, 231),
+    "ink": (17, 17, 17),
+    "navy": (30, 58, 138),
+    "darkred": (127, 29, 29),
+    "amber": (180, 83, 9),
+    "teal": (13, 116, 128),
+    "green": (21, 101, 52),
+    "blue": (29, 78, 216),
+    "grey": (87, 83, 78),
+    "white": (255, 255, 255),
+    "gold": (251, 191, 36),
+    "sky": (147, 197, 253),
+    "edge": (210, 205, 192),
+}
 
 
-def font(path, size):
-    return ImageFont.truetype(path, size)
+def typeface(size, bold=True):
+    """Load a DejaVu face at the requested size."""
+    return ImageFont.truetype(BOLD_PATH if bold else PLAIN_PATH, size)
 
 
-def wrap(draw, text, fnt, max_w):
-    words = text.split()
-    lines, cur = [], ""
-    for w in words:
-        t = (cur + " " + w).strip()
-        if draw.textlength(t, font=fnt) <= max_w:
-            cur = t
+def flow(draw, text, face, width):
+    """Greedy word wrap: pack as many words per line as fit in width."""
+    lines, current = [], ""
+    for word in text.split():
+        trial = word if not current else current + " " + word
+        if draw.textlength(trial, font=face) <= width:
+            current = trial
         else:
-            if cur:
-                lines.append(cur)
-            cur = w
-    if cur:
-        lines.append(cur)
+            if current:
+                lines.append(current)
+            current = word
+    if current:
+        lines.append(current)
     return lines
 
 
-def text_block(draw, x, y, text, fnt, fill, max_w, leading=None):
-    lines = wrap(draw, text, fnt, max_w)
-    lh = leading or int(fnt.size * 1.22)
-    for ln in lines:
-        draw.text((x, y), ln, font=fnt, fill=fill)
-        y += lh
+def paragraph(draw, x, y, text, face, colour, width, step):
+    """Draw wrapped text starting at (x, y); return y below the last line."""
+    for line in flow(draw, text, face, width):
+        draw.text((x, y), line, font=face, fill=colour)
+        y += step
     return y
 
 
-def kicker(draw, x, y, label, colour):
-    f = font(FB, 21)
-    w = int(draw.textlength(label, font=f)) + 22
-    draw.rounded_rectangle([x, y, x + w, y + 32], radius=4, fill=colour)
-    draw.text((x + 11, y + 4), label, font=f, fill=LIGHT)
-    return w
+def tag(draw, x, y, label, colour):
+    """Small coloured label pill; returns its pixel width."""
+    face = typeface(21)
+    pill = int(draw.textlength(label, font=face)) + 22
+    draw.rounded_rectangle([x, y, x + pill, y + 32], radius=4, fill=colour)
+    draw.text((x + 11, y + 4), label, font=face, fill=PALETTE["white"])
+    return pill
 
 
-def panel(draw, x, y, w, h):
-    draw.rounded_rectangle([x, y, x + w, y + h], radius=10,
-                           fill=PANEL, outline=(210, 205, 192), width=2)
+def card(draw, x, y, w, h):
+    """White story panel with a soft outline."""
+    draw.rounded_rectangle(
+        [x, y, x + w, y + h], radius=10,
+        fill=PALETTE["white"], outline=PALETTE["edge"], width=2,
+    )
 
 
-def main():
-    im = Image.new("RGB", (W, H), PAPER)
-    d = ImageDraw.Draw(im)
+# ---------------------------------------------------------------------------
+# Layout tables — every number is a pixel position on the 1024 canvas.
+# A story spec: box (x, y, w, h), pad (inner margin), tag (label, colour),
+# tag_dy (label offset from the panel top), heads [(text, size, y-offset)],
+# body (text, size, line step, y-offset); body width is w minus 2 * pad.
+# ---------------------------------------------------------------------------
 
-    # ---- top black bar: the date, unmissable -------------------------------
-    d.rectangle([0, 0, W, 62], fill=INK)
-    d.text((24, 12), "FRIDAY, 27 NOVEMBER 2026", font=font(FB, 32), fill=LIGHT)
-    d.text((W - 24 - d.textlength("ONE DAY  •  ONE IMAGE", font=font(FB, 24)), 18),
-           "ONE DAY  •  ONE IMAGE", font=font(FB, 24), fill=(251, 191, 36))
+DATE_LINE = "FRIDAY, 27 NOVEMBER 2026"
+DATE_NOTE = "ONE DAY  •  ONE IMAGE"
+TITLE = "THE WORLD IN ONE IMAGE"
+SUBTITLE = "Seven stories that defined the day — from Brussels to the Black Sea."
 
-    # ---- masthead ------------------------------------------------------------
-    d.text((24, 74), "THE WORLD IN ONE IMAGE", font=font(FB, 58), fill=INK)
-    d.text((24, 140), "Seven stories that defined the day — from Brussels to the Black Sea.",
-           font=font(FR, 24), fill=GREY)
-    d.line([24, 178, W - 24, 178], fill=INK, width=3)
+HERO_BODY = (
+    "EU leaders end 12+ hours of talks with no deal on the "
+    "2028–2034 budget or a €45bn loan for Ukraine. 24 of 27 "
+    "states back the loan; Hungary, Slovakia and Italy "
+    "oppose it. A decision is pushed to December."
+)
 
-    # ---- HERO: EU summit ends with no deal on Ukraine cash -------------------
+STORIES = [
+    {
+        "box": (24, 426, 476, 218), "pad": 18, "tag_dy": 16,
+        "tag": ("WAR  •  UKRAINE", "darkred"),
+        "heads": [("155 DRONES", 38, 58), ("OVERNIGHT", 38, 100)],
+        "body": (
+            "Russia fires 155 drones at Ukraine — 83 jet-powered "
+            "Shaheds. Defences down 110; hits at 27 sites. Estonia "
+            "scrambles NATO jets.", 19, 23, 148,
+        ),
+    },
+    {
+        "box": (524, 426, 476, 218), "pad": 18, "tag_dy": 16,
+        "tag": ("ENERGY  •  SAUDI ARABIA", "amber"),
+        "heads": [("ARAMCO REFINERY", 38, 58), ("HIT IN JAZAN", 38, 100)],
+        "body": (
+            "A Houthi strike on the Jazan refinery kills one worker "
+            "and halts part of the plant; Brent crude nears $98 a "
+            "barrel.", 19, 23, 148,
+        ),
+    },
+    {
+        "box": (24, 660, 312, 196), "pad": 16, "tag_dy": 14,
+        "tag": ("USA", "teal"),
+        "heads": [("THANKSGIVING", 27, 54), ("IN THE DARK", 27, 86)],
+        "body": (
+            "Storms knock out power across the US on Thanksgiving "
+            "Day.", 18, 23, 124,
+        ),
+    },
+    {
+        "box": (356, 660, 312, 196), "pad": 16, "tag_dy": 14,
+        "tag": ("NEW ZEALAND", "green"),
+        "heads": [("HUNG", 30, 54), ("PARLIAMENT", 30, 86)],
+        "body": (
+            "The ruling coalition falls one seat short of a "
+            "majority in the final count: 65 of 130 seats.", 18, 23, 124,
+        ),
+    },
+    {
+        "box": (688, 660, 312, 196), "pad": 16, "tag_dy": 14,
+        "tag": ("GAZA", "blue"),
+        "heads": [("10 KILLED", 30, 54), ("IN STRIKES", 30, 86)],
+        "body": (
+            "Israeli strikes kill 10 in Gaza, including a senior "
+            "Hamas official in Deir al-Balah.", 18, 23, 124,
+        ),
+    },
+]
+
+ALSO_LINES = [
+    ("Karachi collapse toll reaches 7, 14 missing; Cairo tanker fire kills 31.", 21, True),
+    ("Congo Ebola passes 12,000 cases; Brent $97.71, first weekly gain in four weeks.", 18, False),
+]
+
+FOOT_LINES = [
+    "Sources: AP, Reuters, Ukrinform, Kyiv Post, Europe Says, Open Chronicle",
+    "All stories reported on Friday 27 November 2026.",
+]
+
+
+def paint_header(draw):
+    """Black date bar, masthead title, subtitle and the rule below it."""
+    draw.rectangle([0, 0, CANVAS, 62], fill=PALETTE["ink"])
+    draw.text((24, 12), DATE_LINE, font=typeface(32), fill=PALETTE["white"])
+    note = typeface(24)
+    draw.text(
+        (CANVAS - 24 - draw.textlength(DATE_NOTE, font=note), 18),
+        DATE_NOTE, font=note, fill=PALETTE["gold"],
+    )
+    draw.text((24, 74), TITLE, font=typeface(58), fill=PALETTE["ink"])
+    draw.text((24, 140), SUBTITLE, font=typeface(24, bold=False),
+              fill=PALETTE["grey"])
+    draw.line([24, 178, CANVAS - 24, 178], fill=PALETTE["ink"], width=3)
+
+
+def paint_hero(draw):
+    """The big EU-summit panel: navy figure block on the left, story right."""
     x, y, w, h = 24, 192, 976, 218
-    panel(d, x, y, w, h)
-    d.rounded_rectangle([x, y, x + 320, y + h], radius=10, fill=NAVY)
-    d.rounded_rectangle([x + 300, y, x + 320, y + h], radius=0, fill=NAVY)
-    d.text((x + 26, y + 24), "€45bn", font=font(FB, 68), fill=LIGHT)
-    d.text((x + 26, y + 124), "NO DEAL", font=font(FB, 33), fill=LIGHT)
-    d.text((x + 26, y + 166), "IN BRUSSELS", font=font(FB, 33), fill=(147, 197, 253))
-    kicker(d, x + 350, y + 18, "EUROPE  •  UKRAINE", NAVY)
-    d.text((x + 350, y + 62), "SUMMIT ENDS EMPTY-HANDED",
-           font=font(FB, 34), fill=INK)
-    text_block(d, x + 350, y + 118,
-               "EU leaders end 12+ hours of talks with no deal on the "
-               "2028–2034 budget or a €45bn loan for Ukraine. 24 of 27 "
-               "states back the loan; Hungary, Slovakia and Italy "
-               "oppose it. A decision is pushed to December.",
-               font(FR, 20), INK, 600, leading=25)
+    card(draw, x, y, w, h)
+    navy = PALETTE["navy"]
+    draw.rounded_rectangle([x, y, x + 320, y + h], radius=10, fill=navy)
+    draw.rounded_rectangle([x + 300, y, x + 320, y + h], radius=0, fill=navy)
+    draw.text((x + 26, y + 24), "€45bn", font=typeface(68),
+              fill=PALETTE["white"])
+    draw.text((x + 26, y + 124), "NO DEAL", font=typeface(33),
+              fill=PALETTE["white"])
+    draw.text((x + 26, y + 166), "IN BRUSSELS", font=typeface(33),
+              fill=PALETTE["sky"])
+    tag(draw, x + 350, y + 18, "EUROPE  •  UKRAINE", navy)
+    draw.text((x + 350, y + 62), "SUMMIT ENDS EMPTY-HANDED",
+              font=typeface(34), fill=PALETTE["ink"])
+    paragraph(draw, x + 350, y + 118, HERO_BODY,
+              typeface(20, bold=False), PALETTE["ink"], 600, 25)
 
-    # ---- Row 2: drones over Ukraine | Aramco refinery hit --------------------
-    y2, h2 = 426, 218
-    # Drones
-    x, w = 24, 476
-    panel(d, x, y2, w, h2)
-    kicker(d, x + 18, y2 + 16, "WAR  •  UKRAINE", DARKRED)
-    d.text((x + 18, y2 + 58), "155 DRONES", font=font(FB, 38), fill=INK)
-    d.text((x + 18, y2 + 100), "OVERNIGHT", font=font(FB, 38), fill=INK)
-    text_block(d, x + 18, y2 + 148,
-               "Russia fires 155 drones at Ukraine — 83 jet-powered "
-               "Shaheds. Defences down 110; hits at 27 sites. Estonia "
-               "scrambles NATO jets.",
-               font(FR, 19), INK, w - 36, leading=23)
-    # Aramco
-    x, w = 524, 476
-    panel(d, x, y2, w, h2)
-    kicker(d, x + 18, y2 + 16, "ENERGY  •  SAUDI ARABIA", AMBER)
-    d.text((x + 18, y2 + 58), "ARAMCO REFINERY", font=font(FB, 38), fill=INK)
-    d.text((x + 18, y2 + 100), "HIT IN JAZAN", font=font(FB, 38), fill=INK)
-    text_block(d, x + 18, y2 + 148,
-               "A Houthi strike on the Jazan refinery kills one worker "
-               "and halts part of the plant; Brent crude nears $98 a "
-               "barrel.",
-               font(FR, 19), INK, w - 36, leading=23)
 
-    # ---- Row 3: Thanksgiving | New Zealand | Gaza ----------------------------
-    y3, h3, w3 = 660, 196, 312
-    # Thanksgiving
-    x = 24
-    panel(d, x, y3, w3, h3)
-    kicker(d, x + 16, y3 + 14, "USA", TEAL)
-    d.text((x + 16, y3 + 54), "THANKSGIVING", font=font(FB, 27), fill=INK)
-    d.text((x + 16, y3 + 86), "IN THE DARK", font=font(FB, 27), fill=INK)
-    text_block(d, x + 16, y3 + 124,
-               "Storms knock out power across the US on Thanksgiving "
-               "Day.",
-               font(FR, 18), INK, w3 - 32, leading=23)
-    # New Zealand
-    x = 356
-    panel(d, x, y3, w3, h3)
-    kicker(d, x + 16, y3 + 14, "NEW ZEALAND", GREEN)
-    d.text((x + 16, y3 + 54), "HUNG", font=font(FB, 30), fill=INK)
-    d.text((x + 16, y3 + 86), "PARLIAMENT", font=font(FB, 30), fill=INK)
-    text_block(d, x + 16, y3 + 124,
-               "The ruling coalition falls one seat short of a "
-               "majority in the final count: 65 of 130 seats.",
-               font(FR, 18), INK, w3 - 32, leading=23)
-    # Gaza
-    x = 688
-    panel(d, x, y3, w3, h3)
-    kicker(d, x + 16, y3 + 14, "GAZA", BLUE)
-    d.text((x + 16, y3 + 54), "10 KILLED", font=font(FB, 30), fill=INK)
-    d.text((x + 16, y3 + 86), "IN STRIKES", font=font(FB, 30), fill=INK)
-    text_block(d, x + 16, y3 + 124,
-               "Israeli strikes kill 10 in Gaza, including a senior "
-               "Hamas official in Deir al-Balah.",
-               font(FR, 18), INK, w3 - 32, leading=23)
+def paint_story(draw, spec):
+    """One panel from a STORIES entry: tag, headline lines, wrapped body."""
+    x, y, w, h = spec["box"]
+    pad = spec["pad"]
+    card(draw, x, y, w, h)
+    label, colour = spec["tag"]
+    tag(draw, x + pad, y + spec["tag_dy"], label, PALETTE[colour])
+    for text, size, dy in spec["heads"]:
+        draw.text((x + pad, y + dy), text, font=typeface(size),
+                  fill=PALETTE["ink"])
+    body, size, step, dy = spec["body"]
+    paragraph(draw, x + pad, y + dy, body, typeface(size, bold=False),
+              PALETTE["ink"], w - 2 * pad, step)
 
-    # ---- Also strip ------------------------------------------------------------
-    y4, h4 = 872, 104
-    panel(d, 24, y4, 976, h4)
-    kicker(d, 42, y4 + 14, "ALSO", GREEN)
-    d.text((42, y4 + 52), "Karachi collapse toll reaches 7, 14 missing; Cairo tanker fire kills 31.",
-           font=font(FB, 21), fill=INK)
-    d.text((42, y4 + 82), "Congo Ebola passes 12,000 cases; Brent $97.71, first weekly gain in four weeks.",
-           font=font(FR, 18), fill=GREY)
 
-    # ---- footer ------------------------------------------------------------------
-    d.line([24, 980, W - 24, 980], fill=(210, 205, 192), width=2)
-    d.text((24, 986), "Sources: AP, Reuters, Ukrinform, Kyiv Post, Europe Says, Open Chronicle",
-           font=font(FR, 13), fill=GREY)
-    d.text((24, 1003), "All stories reported on Friday 27 November 2026.",
-           font=font(FR, 13), fill=GREY)
+def paint_also(draw):
+    """The wide 'Also' strip with the two remaining headlines."""
+    card(draw, 24, 872, 976, 104)
+    tag(draw, 42, 886, "ALSO", PALETTE["green"])
+    y = 924
+    for text, size, bold in ALSO_LINES:
+        colour = PALETTE["ink"] if bold else PALETTE["grey"]
+        draw.text((42, y), text, font=typeface(size, bold=bold), fill=colour)
+        y += 30
 
-    im.save("entry.png", format="PNG", optimize=True)
-    print("wrote entry.png", im.size)
+
+def paint_footer(draw):
+    """Rule plus the two source/attribution lines at the bottom."""
+    draw.line([24, 980, CANVAS - 24, 980], fill=PALETTE["edge"], width=2)
+    foot = typeface(13, bold=False)
+    y = 986
+    for line in FOOT_LINES:
+        draw.text((24, y), line, font=foot, fill=PALETTE["grey"])
+        y += 17
+
+
+def build():
+    sheet = Image.new("RGB", (CANVAS, CANVAS), PALETTE["paper"])
+    pen = ImageDraw.Draw(sheet)
+    paint_header(pen)
+    paint_hero(pen)
+    for spec in STORIES:
+        paint_story(pen, spec)
+    paint_also(pen)
+    paint_footer(pen)
+    sheet.save("entry.png", format="PNG", optimize=True)
+    print("wrote entry.png", sheet.size)
 
 
 if __name__ == "__main__":
-    main()
+    build()

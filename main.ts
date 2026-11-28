@@ -1,53 +1,83 @@
 // news-image-20261127 — entrypoint (Node 22, standard library only).
 //
-// The entry's image is entry.png beside this file: a 1024x1024 poster
-// drawn by render.py from the real news of Friday 27 November 2026
-// (EU summit ends with no deal on the €45bn Ukraine loan, Russia fires
-// 155 drones at Ukraine overnight, a Houthi strike hits the Aramco
-// refinery in Jazan, Thanksgiving storms knock out US power, New
-// Zealand's parliament hangs, Israeli strikes kill 10 in Gaza, plus
-// Karachi, Cairo, Ebola and oil in the "Also" strip).
+// The poster for this entry lives next to this file as entry.png: a
+// 1024x1024 front page drawn by render.py from the real news of Friday
+// 27 November 2026 — the EU summit ending with no deal on the €45bn
+// Ukraine loan, 155 Russian drones over Ukraine overnight, the Houthi
+// strike on the Aramco refinery in Jazan, Thanksgiving storms cutting
+// power across the US, a hung parliament in New Zealand, Israeli strikes
+// killing 10 in Gaza, and the Karachi / Cairo / Ebola / oil items in the
+// "Also" strip.
 //
-// This program copies that image to $MAKEFUN_OUTPUT_DIR/entry.png.
-// It reads nothing else, reaches no network, and writes the same bytes
-// on every run: a plain copy of a fixed file. Before copying it checks
-// the file is really a PNG of at most 1 MiB and 1024 by 1024 pixels,
-// so a bad render fails loudly instead of shipping a broken entry.
+// All this program does is place that finished image at
+// $MAKEFUN_OUTPUT_DIR/entry.png. It touches no network, reads no other
+// file, and writes the same bytes on every run. Before copying, it
+// inspects the PNG header itself (magic bytes, IHDR chunk, pixel size)
+// and refuses to ship anything that fails the bounty gates, so a broken
+// render fails loudly here instead of reaching the judges.
 //
-// Run it locally with:
+// Try it with:
 //   mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts
 
-import { copyFileSync, existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  statSync,
+} from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const MAX_BYTES = 1048576; // 1 MiB, the bounty gate
-const MAX_PIXELS = 1024; // 1024 by 1024 at most
+// Bounty gates for the poster image.
+const BYTE_LIMIT = 1_048_576; // 1 MiB
+const SIDE_LIMIT = 1024; // at most 1024 px on a side
+const PNG_MAGIC = [0x89, 0x50, 0x4e, 0x47]; // "\x89PNG"
 
-function fail(message: string): never {
-  console.error(`news-image-20261127: ${message}`);
+function die(reason: string): never {
+  console.error(`news-image-20261127: ${reason}`);
   process.exit(1);
 }
 
+interface Poster {
+  width: number;
+  height: number;
+  bytes: Buffer;
+}
+
+function readPoster(path: string): Poster {
+  if (!existsSync(path)) die(`missing ${path}`);
+  const bytes = readFileSync(path);
+  if (bytes.length > BYTE_LIMIT) {
+    die(`entry.png is ${bytes.length} bytes, over the ${BYTE_LIMIT} limit`);
+  }
+  if (bytes.length < 33) die("entry.png is too short to be a PNG");
+  for (let i = 0; i < PNG_MAGIC.length; i++) {
+    if (bytes[i] !== PNG_MAGIC[i]) die("entry.png is not a PNG (bad magic bytes)");
+  }
+  if (bytes.toString("ascii", 12, 16) !== "IHDR") {
+    die("entry.png has no IHDR chunk");
+  }
+  const width = bytes.readUInt32BE(16);
+  const height = bytes.readUInt32BE(20);
+  if (width > SIDE_LIMIT || height > SIDE_LIMIT) {
+    die(`entry.png is ${width}x${height}, over ${SIDE_LIMIT}x${SIDE_LIMIT}`);
+  }
+  return { width, height, bytes };
+}
+
+
 const here = dirname(fileURLToPath(import.meta.url));
-const source = join(here, "entry.png");
+const poster = readPoster(join(here, "entry.png"));
+
 const outDir = process.env.MAKEFUN_OUTPUT_DIR ?? "/output";
 const target = join(outDir, "entry.png");
 
-if (!existsSync(source)) fail(`missing ${source}`);
-const bytes = readFileSync(source);
-if (bytes.length > MAX_BYTES) fail(`entry.png is ${bytes.length} bytes, over ${MAX_BYTES}`);
-if (bytes.length < 33 || bytes[0] !== 0x89 || bytes[1] !== 0x50 || bytes[2] !== 0x4e || bytes[3] !== 0x47) {
-  fail("entry.png is not a PNG (bad magic bytes)");
-}
-if (bytes.toString("ascii", 12, 16) !== "IHDR") fail("entry.png has no IHDR chunk");
-const width = bytes.readUInt32BE(16);
-const height = bytes.readUInt32BE(20);
-if (width > MAX_PIXELS || height > MAX_PIXELS) {
-  fail(`entry.png is ${width}x${height}, over ${MAX_PIXELS}x${MAX_PIXELS}`);
-}
-
 mkdirSync(outDir, { recursive: true });
-copyFileSync(source, target);
-if (statSync(target).size !== bytes.length) fail("copy mismatch: target size differs");
-console.log(`news-image-20261127: wrote ${target} (${width}x${height}, ${bytes.length} bytes)`);
+copyFileSync(join(here, "entry.png"), target);
+if (statSync(target).size !== poster.bytes.length) {
+  die("copy mismatch: target size differs from entry.png");
+}
+console.log(
+  `news-image-20261127: wrote ${target} (${poster.width}x${poster.height}, ${poster.bytes.length} bytes)`,
+);
